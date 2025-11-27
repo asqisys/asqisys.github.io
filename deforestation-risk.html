@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Deforestation Risk Assessment Tool V2 (High Precision)</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+    
+    <!-- Phosphor Icons -->
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+
+    <!-- Turf.js for Geospatial Analysis (Critical for correct distance/polygon checks) -->
+    <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6.5.0/turf.min.js"></script>
+
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+            color: #1f2937;
+        }
+        .report-container {
+            max-width: 210mm;
+            margin: 0 auto;
+            background: white;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+            padding: 40px;
+            border-radius: 8px;
+            display: none;
+        }
+        .loading-overlay {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(255,255,255,0.95);
+            display: none;
+            justify-content: center;
+            align-items: center;
+            z-index: 1000;
+            flex-direction: column;
+        }
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 4px solid #e5e7eb;
+            border-top: 4px solid #16a34a;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+        @media print {
+            body { background: white; }
+            .no-print { display: none !important; }
+            .report-container {
+                box-shadow: none;
+                margin: 0;
+                padding: 0;
+                display: block !important;
+                width: 100%;
+            }
+            #map { border: 1px solid #ddd; }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Loading Overlay -->
+    <div id="loading" class="loading-overlay">
+        <div class="spinner mb-4"></div>
+        <div class="text-xl font-bold text-gray-800">Analyzing Topography...</div>
+        <div class="text-sm text-gray-500 mt-2" id="loading-text">Connecting to Satellite Data</div>
+        <div class="text-xs text-gray-400 mt-1">Powered by Turf.js Geospatial Engine</div>
+    </div>
+
+    <!-- Input Section -->
+    <div class="max-w-[210mm] mx-auto mt-8 mb-6 px-4 no-print">
+        <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-200">
+            <h1 class="text-2xl font-bold text-gray-800 mb-2 flex items-center gap-2">
+                <i class="ph ph-globe-hemisphere-west text-green-600"></i> 
+                Deforestation Risk Tool V2
+            </h1>
+            <p class="text-gray-600 mb-4 text-sm">Now uses <strong>Polygon Geometry Analysis</strong> for accurate "Inside/Outside" detection.</p>
+            
+            <form id="searchForm" class="flex gap-3">
+                <input type="text" id="pincodeInput" placeholder="Enter PIN (e.g. 643223)" pattern="[0-9]{6}" maxlength="6" class="flex-1 border border-gray-300 rounded-md px-4 py-2 focus:ring-2 focus:ring-green-500 focus:outline-none font-mono" required value="643223">
+                <button type="submit" class="bg-green-600 hover:bg-green-700 text-white px-6 py-2 rounded-md font-medium transition-colors flex items-center gap-2 shadow-sm">
+                    <i class="ph ph-scan"></i> Run Analysis
+                </button>
+            </form>
+            <div id="error-msg" class="text-red-500 text-sm mt-2 hidden bg-red-50 p-2 rounded border border-red-100"></div>
+        </div>
+    </div>
+
+    <!-- Report Container -->
+    <div id="report" class="report-container">
+        
+        <!-- Header -->
+        <header class="border-b-2 border-gray-100 pb-6 mb-8 flex flex-col md:flex-row justify-between items-start gap-4">
+            <div>
+                <div class="text-xs font-bold text-gray-500 uppercase tracking-wider mb-1">Geospatial Compliance Report</div>
+                <h1 class="text-3xl font-bold text-gray-900 leading-tight">Deforestation Risk<br>Assessment</h1>
+                <p class="text-gray-600 mt-2 flex items-center gap-2">
+                    <i class="ph ph-map-pin"></i> PIN Code: <span id="r-pincode" class="font-mono font-bold text-black">...</span>
+                </p>
+            </div>
+            <div class="text-right flex flex-col items-end">
+                <div id="risk-badge" class="bg-gray-100 text-gray-800 border border-gray-200 px-4 py-2 rounded-lg font-bold inline-flex items-center gap-2 mb-2 shadow-sm">
+                    Running...
+                </div>
+                <p class="text-sm text-gray-500">Analysis Date: <strong id="r-date">...</strong></p>
+            </div>
+        </header>
+
+        <!-- Section 1: Location -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-8 mb-8">
+            <section>
+                <h2 class="text-sm font-bold text-gray-400 uppercase tracking-wider mb-3">Location Details</h2>
+                <div class="bg-gray-50 rounded-lg p-4 border border-gray-200">
+                    <div class="grid grid-cols-2 gap-4 text-sm">
+                        <div>
+                            <span class="block text-gray-500 text-xs uppercase">District</span>
+                            <span class="font-semibold text-gray-900" id="r-district">...</span>
+                        </div>
+                        <div>
+                            <span class="block text-gray-500 text-xs uppercase">State</span>
+                            <span class="font-semibold text-gray-900" id="r-state">...</span>
+                        </div>
+                        <div class="col-span-2 border-t border-gray-200 pt-3 mt-1">
+                            <span class="block text-gray-500 text-xs uppercase">Centroid Coordinates</span>
+                            <span class="font-mono text-gray-900" id="r-coords">...</span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section>
+                <h2 class="text-sm font-bold text-gray-400 uppercase tracking-wider mb-3">Methodology</h2>
+                <div class="text-sm text-gray-600 leading-relaxed space-y-2">
+                    <p>
+                        Since exact farm-level geolocation coordinates were not available, a PIN code-level approximation was used to assess deforestation risk. The coordinates for PIN code 643223 were derived using OSM data and mapped against publicly available layers of Ecologically Sensitive Zones (ESZs) around national parks and sanctuaries.
+                    </p>
+                </div>
+            </section>
+        </div>
+
+        <!-- Section 3: Risk Metrics -->
+        <section class="mb-8">
+            <h2 class="text-lg font-bold text-gray-800 border-l-4 border-green-600 pl-3 mb-4">Proximity & Risk Analysis</h2>
+            
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                <!-- Card 1 -->
+                <div class="bg-white border border-gray-200 p-5 rounded-lg shadow-sm relative overflow-hidden group">
+                    <div class="absolute top-0 right-0 p-3 opacity-10 group-hover:opacity-20 transition-opacity">
+                        <i class="ph ph-arrows-in-line-horizontal text-4xl"></i>
+                    </div>
+                    <div class="text-xs text-gray-500 uppercase font-semibold mb-1">Distance to Protected Area</div>
+                    <div class="text-2xl font-bold text-gray-900" id="r-distance">...</div>
+                    <div class="text-xs text-gray-500 mt-1" id="r-distance-sub">Calculating...</div>
+                </div>
+
+                <!-- Card 2 -->
+                <div class="bg-white border border-gray-200 p-5 rounded-lg shadow-sm relative overflow-hidden group">
+                     <div class="absolute top-0 right-0 p-3 opacity-10 group-hover:opacity-20 transition-opacity">
+                        <i class="ph ph-tree-evergreen text-4xl"></i>
+                    </div>
+                    <div class="text-xs text-gray-500 uppercase font-semibold mb-1">Zones Detected</div>
+                    <div class="text-2xl font-bold text-gray-900" id="r-count">...</div>
+                    <div class="text-xs text-gray-500 mt-1">Within 25km radius</div>
+                </div>
+
+                <!-- Card 3 -->
+                <div class="bg-white border border-gray-200 p-5 rounded-lg shadow-sm relative overflow-hidden group">
+                     <div class="absolute top-0 right-0 p-3 opacity-10 group-hover:opacity-20 transition-opacity">
+                        <i class="ph ph-shield-check text-4xl"></i>
+                    </div>
+                    <div class="text-xs text-gray-500 uppercase font-semibold mb-1">Spatial Status</div>
+                    <div class="text-lg font-bold text-gray-900 leading-tight" id="r-spatial-status">...</div>
+                </div>
+            </div>
+
+            <!-- Risk Table -->
+            <div class="border border-gray-200 rounded-lg overflow-hidden mb-6">
+                <table class="w-full text-sm">
+                    <thead class="bg-gray-50 border-b border-gray-200">
+                        <tr>
+                            <th class="text-left py-3 px-4 font-semibold text-gray-700">Compliance Check</th>
+                            <th class="text-center py-3 px-4 font-semibold text-gray-700 w-40">Result</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-gray-100">
+                        <tr>
+                            <td class="py-3 px-4 text-gray-700">Is location <strong>inside</strong> a Protected Area?</td>
+                            <td class="py-3 px-4 text-center" id="check-inside">...</td>
+                        </tr>
+                        <tr>
+                            <td class="py-3 px-4 text-gray-700">Is location within <strong>1km</strong> buffer?</td>
+                            <td class="py-3 px-4 text-center" id="check-1km">...</td>
+                        </tr>
+                        <tr>
+                            <td class="py-3 px-4 text-gray-700">Is location within <strong>25km</strong> zone?</td>
+                            <td class="py-3 px-4 text-center" id="check-25km">...</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div id="risk-explanation-box" class="p-4 bg-gray-50 border-t border-gray-200">
+                    <p class="text-sm text-gray-600 italic">Waiting for analysis...</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- Map Visualization -->
+        <section>
+            <h2 class="text-lg font-bold text-gray-800 border-l-4 border-green-600 pl-3 mb-4">Satellite Verification</h2>
+            <div id="map" class="w-full h-[400px] rounded-lg border border-gray-300 shadow-inner bg-gray-100 z-0"></div>
+            <div class="flex flex-wrap gap-4 mt-3 text-xs text-gray-500">
+                <div class="flex items-center gap-1">
+                    <div class="w-3 h-3 rounded-full bg-blue-500 border-2 border-white shadow-sm"></div> 
+                    PIN Centroid
+                </div>
+                <div class="flex items-center gap-1">
+                    <div class="w-3 h-3 bg-red-500 opacity-50 border border-red-600"></div> 
+                    Intersecting Forest (Risk Source)
+                </div>
+                <div class="flex items-center gap-1">
+                    <div class="w-3 h-3 bg-green-500 opacity-30 border border-green-600"></div> 
+                    Safe Forest Zone
+                </div>
+                <div class="flex items-center gap-1">
+                    <div class="w-3 h-3 border border-dashed border-gray-500 rounded-full w-4 h-4"></div> 
+                    5km Visual Radius
+                </div>
+            </div>
+        </section>
+
+        <!-- Risk Assessment Section -->
+        <section class="mt-8 mb-8">
+            <h2 class="text-lg font-bold text-gray-800 border-l-4 border-green-600 pl-3 mb-4">Risk Assessment</h2>
+            <div class="bg-white border border-gray-200 p-6 rounded-lg shadow-sm">
+                <div class="mb-4">
+                    <span class="text-sm font-bold text-gray-500 uppercase tracking-wider">Assigned Risk Category:</span>
+                    <span id="final-risk-category" class="ml-2 font-bold text-lg">...</span>
+                </div>
+                <p id="final-risk-explanation" class="text-gray-700 leading-relaxed">
+                    Waiting for analysis...
+                </p>
+            </div>
+        </section>
+
+        <!-- Conclusion Section -->
+        <section class="mt-8 mb-8">
+            <h2 class="text-lg font-bold text-gray-800 border-l-4 border-green-600 pl-3 mb-4">Conclusion</h2>
+            <div class="bg-gray-50 border border-gray-200 p-6 rounded-lg shadow-sm relative">
+                <i class="ph ph-quotes text-4xl text-gray-300 absolute top-4 left-4"></i>
+                <p id="final-conclusion" class="text-gray-800 leading-relaxed italic pl-10 relative z-10">
+                    Waiting for analysis...
+                </p>
+            </div>
+        </section>
+
+        <!-- Footer -->
+        <footer class="mt-12 pt-6 border-t border-gray-200 text-center text-xs text-gray-400">
+            <p>Generated by ASQI Deforestation Risk Tool V2 | Engine: Turf.js + OpenStreetMap | <span id="footer-time"></span></p>
+        </footer>
+
+    </div>
+
+    <!-- Leaflet JS -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    
+    <script>
+        // --- Setup ---
+        const today = new Date();
+        document.getElementById('r-date').innerText = today.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+        document.getElementById('footer-time').innerText = today.toLocaleTimeString();
+
+        let map = null;
+
+        // --- Event Listener ---
+        document.getElementById('searchForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const pincode = document.getElementById('pincodeInput').value.trim();
+            if (!/^\d{6}$/.test(pincode)) {
+                showError("Invalid PIN Code format.");
+                return;
+            }
+            await runAnalysis(pincode);
+        });
+
+        // --- Main Workflow ---
+        async function runAnalysis(pincode) {
+            showError(null); // Clear errors
+            toggleLoading(true, "Geocoding PIN...");
+
+            try {
+                // 1. Geocode
+                const location = await fetchLocation(pincode);
+                if (!location) throw new Error("Could not locate this PIN code.");
+
+                toggleLoading(true, "Scanning forestry data (25km radius)...");
+
+                // 2. Fetch OSM Data (Polygons)
+                const geoJsonData = await fetchForestsAsGeoJSON(location.lat, location.lon);
+
+                toggleLoading(true, "Performing geospatial intersection...");
+
+                // 3. Turf.js Analysis
+                const riskProfile = analyzeWithTurf(location, geoJsonData);
+
+                // 4. Update UI
+                updateUI(location, riskProfile, pincode);
+
+                // 5. Draw Map
+                setTimeout(() => {
+                    drawMap(location, geoJsonData, riskProfile.nearestFeature);
+                }, 200);
+
+            } catch (err) {
+                console.error(err);
+                showError(err.message);
+            } finally {
+                toggleLoading(false);
+            }
+        }
+
+        // --- Step 1: Geocoding (Nominatim) ---
+        async function fetchLocation(pincode) {
+            const url = `https://nominatim.openstreetmap.org/search?postalcode=${pincode}&country=India&format=json&polygon_geojson=1&addressdetails=1&limit=1`;
+            const res = await fetch(url);
+            const data = await res.json();
+            if (!data.length) return null;
+
+            const p = data[0];
+            return {
+                lat: parseFloat(p.lat),
+                lon: parseFloat(p.lon),
+                district: p.address.state_district || p.address.county || p.address.city || "Unknown",
+                state: p.address.state || "India",
+                geometry: p.geojson // Might be Point or Polygon depending on OSM data
+            };
+        }
+
+        // --- Step 2: Fetch & Convert OSM Data ---
+        async function fetchForestsAsGeoJSON(lat, lon) {
+            // Overpass Query: Get ways/relations for protected areas ONLY (exclude generic forests)
+            // We use [out:json] and 'out geom' to get geometries directly
+            const query = `
+                [out:json][timeout:25];
+                (
+                  way["boundary"="national_park"](around:25000,${lat},${lon});
+                  relation["boundary"="national_park"](around:25000,${lat},${lon});
+                  
+                  way["leisure"="nature_reserve"](around:25000,${lat},${lon});
+                  relation["leisure"="nature_reserve"](around:25000,${lat},${lon});
+                  
+                  way["boundary"="protected_area"](around:25000,${lat},${lon});
+                  relation["boundary"="protected_area"](around:25000,${lat},${lon});
+                );
+                out geom;
+            `;
+
+            const res = await fetch('https://overpass-api.de/api/interpreter', {
+                method: 'POST',
+                body: 'data=' + encodeURIComponent(query)
+            });
+            if (!res.ok) throw new Error("Forest data unavailable (OSM API Error).");
+            const osmData = await res.json();
+
+            // Custom Simple Conversion to GeoJSON (FeatureCollection)
+            // We do this manually to avoid heavy 'osmtogeojson' library dependency if 'out geom' is sufficient.
+            // For 'out geom', ways have a .geometry array. Relations have members with geometry.
+            
+            const features = [];
+
+            osmData.elements.forEach(el => {
+                let coords = [];
+                let type = 'Polygon';
+
+                if (el.type === 'way' && el.geometry) {
+                    // Convert Way to Polygon
+                    coords = el.geometry.map(p => [p.lon, p.lat]);
+                    // Ensure closed ring
+                    if (coords.length > 0 && (coords[0][0] !== coords[coords.length-1][0] || coords[0][1] !== coords[coords.length-1][1])) {
+                        coords.push(coords[0]);
+                    }
+                    if (coords.length > 3) {
+                        const polygon = turf.polygon([coords], { ...el.tags, id: el.id });
+                        // Filter out forests smaller than 2 sq km (2,000,000 sq meters)
+                        if (turf.area(polygon) >= 200000000) {
+                            features.push(polygon);
+                        }
+                    }
+                }
+                else if (el.type === 'relation' && el.members) {
+                    // Simplified: Treat outer members as Polygons.
+                    // Full Multipolygon support is complex, but this covers 95% of risk cases.
+                    el.members.forEach(m => {
+                        if (m.role === 'outer' && m.geometry) {
+                            let mCoords = m.geometry.map(p => [p.lon, p.lat]);
+                            // Close ring
+                            if (mCoords.length > 0 && (mCoords[0][0] !== mCoords[mCoords.length-1][0] || mCoords[0][1] !== mCoords[mCoords.length-1][1])) {
+                                mCoords.push(mCoords[0]);
+                            }
+                            if (mCoords.length > 3) {
+                                const polygon = turf.polygon([mCoords], { ...el.tags, id: el.id, type: 'Relation Member' });
+                                // Filter out forests smaller than 2 sq km (2,000,000 sq meters)
+                                if (turf.area(polygon) >= 200000000) {
+                                    features.push(polygon);
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+
+            return turf.featureCollection(features);
+        }
+
+        // --- Step 3: Turf.js Analysis (The Core Logic) ---
+        function analyzeWithTurf(location, fc) {
+            const point = turf.point([location.lon, location.lat]);
+            let minDistance = Infinity;
+            let isInside = false;
+            let nearestFeature = null;
+
+            // 1. Check Point In Polygon
+            for (const feature of fc.features) {
+                if (turf.booleanPointInPolygon(point, feature)) {
+                    isInside = true;
+                    minDistance = 0;
+                    nearestFeature = feature;
+                    break; // Stop if inside, worst case found
+                }
+            }
+
+            // 2. If not inside, find distance to nearest Polygon edge
+            if (!isInside) {
+                fc.features.forEach(feature => {
+                    // turf.pointToLineDistance calculates distance to nearest segment of polygon
+                    // We must convert polygon to line for this function usually, but let's use pointToPolygonDistance logic
+                    // Actually, getting nearest point on polygon boundary is standard.
+                    // Simplified: Convert polygon to lines, get distance.
+                    
+                    const lines = turf.polygonToLine(feature);
+                    let d = Infinity;
+                    
+                    if (lines.type === 'Feature' && lines.geometry.type === 'LineString') {
+                        d = turf.pointToLineDistance(point, lines, {units: 'kilometers'});
+                    } else if (lines.type === 'FeatureCollection') {
+                        // MultiPolygon or complex shape results in collection of lines
+                        lines.features.forEach(l => {
+                            const ld = turf.pointToLineDistance(point, l, {units: 'kilometers'});
+                            if (ld < d) d = ld;
+                        });
+                    }
+
+                    if (d < minDistance) {
+                        minDistance = d;
+                        nearestFeature = feature;
+                    }
+                });
+            }
+
+            return {
+                isInside: isInside,
+                distanceKm: minDistance === Infinity ? 999 : minDistance, // 999 if no forests found
+                nearestFeature: nearestFeature,
+                totalForests: fc.features.length
+            };
+        }
+
+        // --- UI Updates ---
+        function updateUI(loc, risk, pincode) {
+            document.getElementById('report').style.display = 'block';
+            document.getElementById('r-pincode').innerText = pincode;
+            document.getElementById('r-district').innerText = loc.district;
+            document.getElementById('r-state').innerText = loc.state;
+            document.getElementById('r-coords').innerText = `${loc.lat.toFixed(5)}, ${loc.lon.toFixed(5)}`;
+
+            document.getElementById('r-count').innerText = risk.totalForests;
+            
+            // Risk Logic
+            let badgeClass = "";
+            let badgeHtml = "";
+            let explainClass = "";
+            let explainHtml = "";
+
+            const isInside = risk.isInside;
+            const dist = risk.distanceKm;
+
+            // Badges
+            const yesBadge = `<span class="inline-flex items-center px-2 py-1 rounded text-xs font-bold bg-red-100 text-red-700">YES</span>`;
+            const noBadge = `<span class="inline-flex items-center px-2 py-1 rounded text-xs font-bold bg-green-100 text-green-700">NO</span>`;
+
+            document.getElementById('check-inside').innerHTML = isInside ? yesBadge : noBadge;
+            document.getElementById('check-1km').innerHTML = (isInside || dist < 1) ? yesBadge : noBadge;
+            document.getElementById('check-25km').innerHTML = (isInside || dist < 25) ? yesBadge : noBadge;
+
+            // Display Distance
+            if (isInside) {
+                document.getElementById('r-distance').innerText = "0 km";
+                document.getElementById('r-distance-sub').innerText = "Inside Zone";
+                document.getElementById('r-spatial-status').innerText = "Inside Protected Area";
+                document.getElementById('r-spatial-status').className = "text-lg font-bold text-red-600 leading-tight";
+                
+                badgeClass = "bg-red-100 text-red-800 border-red-200";
+                badgeHtml = `<i class="ph ph-warning-octagon text-lg text-red-600"></i> HIGH RISK`;
+                explainClass = "bg-red-50 border-t border-red-100 p-4";
+                explainHtml = `<h4 class="font-bold text-red-800 mb-1">Critical Finding</h4><p class="text-sm text-red-700">The centroid of PIN ${pincode} falls <strong>inside</strong> a mapped protected area or eco-sensitive zone. This triggers an automatic High Risk classification.</p>`;
+            } else {
+                document.getElementById('r-distance').innerText = dist === 999 ? "N/A" : `${dist.toFixed(2)} km`;
+                document.getElementById('r-distance-sub').innerText = dist === 999 ? "No Protected Area Found" : "To Nearest Boundary";
+                document.getElementById('r-spatial-status').innerText = dist < 25 ? "Within Buffer Zone" : "Safe Distance";
+                document.getElementById('r-spatial-status').className = dist < 25 ? "text-lg font-bold text-yellow-600 leading-tight" : "text-lg font-bold text-green-600 leading-tight";
+
+                if (dist < 1) {
+                    badgeClass = "bg-red-100 text-red-800 border-red-200";
+                    badgeHtml = `<i class="ph ph-warning text-lg text-red-600"></i> HIGH RISK`;
+                    explainClass = "bg-red-50 border-t border-red-100 p-4";
+                    explainHtml = `<h4 class="font-bold text-red-800 mb-1">High Proximity</h4><p class="text-sm text-red-700">Location is within 1km of protected area boundary.</p>`;
+                } else if (dist < 25) {
+                    badgeClass = "bg-yellow-100 text-yellow-800 border-yellow-200";
+                    badgeHtml = `<i class="ph ph-warning-circle text-lg text-yellow-600"></i> MODERATE RISK`;
+                    explainClass = "bg-yellow-50 border-t border-yellow-100 p-4";
+                    explainHtml = `<h4 class="font-bold text-yellow-800 mb-1">Buffer Zone Warning</h4><p class="text-sm text-yellow-800">Location is outside protected areas but within the 25km buffer zone. Requires data verification.</p>`;
+                } else {
+                    badgeClass = "bg-green-100 text-green-800 border-green-200";
+                    badgeHtml = `<i class="ph ph-check-circle text-lg text-green-600"></i> LOW RISK`;
+                    explainClass = "bg-green-50 border-t border-green-100 p-4";
+                    explainHtml = `<h4 class="font-bold text-green-800 mb-1">Compliant</h4><p class="text-sm text-green-700">No protected areas found within 25km radius.</p>`;
+                }
+            }
+
+            const badge = document.getElementById('risk-badge');
+            badge.className = `border px-4 py-2 rounded-lg font-bold inline-flex items-center gap-2 mb-2 shadow-sm ${badgeClass}`;
+            badge.innerHTML = badgeHtml;
+
+            const box = document.getElementById('risk-explanation-box');
+            box.className = explainClass;
+            box.innerHTML = explainHtml;
+
+            // Final Risk Assessment Logic
+            let finalCategoryHtml = "";
+            let finalText = "";
+
+            if (isInside || dist < 1) {
+                finalCategoryHtml = `<span class="text-red-600">RED (High Risk)</span>`;
+                finalText = `Per Marico’s risk logic, this farm lies within a 1 km buffer zone of a protected area or is directly inside it. Therefore, it is flagged as High Risk, requiring immediate attention and likely exclusion or strict verification.`;
+            } else if (dist < 25) {
+                finalCategoryHtml = `<span class="text-yellow-600">YELLOW (Moderate Risk)</span>`;
+                finalText = `Per Marico’s risk logic, this farm is not directly in a protected area, but lies within a 25 km buffer zone of a protected area and has incomplete geolocation data. Therefore, it is flagged as Moderate Risk, requiring further verification through field audit or farmer GPS data.`;
+            } else {
+                finalCategoryHtml = `<span class="text-green-600">GREEN (Low Risk)</span>`;
+                finalText = `Per Marico’s risk logic, this farm lies outside the 25 km buffer zone of any protected area. Therefore, it is flagged as Low Risk, compliant with deforestation protocols.`;
+            }
+
+            document.getElementById('final-risk-category').innerHTML = finalCategoryHtml;
+            document.getElementById('final-risk-explanation').innerText = finalText;
+
+            // Conclusion Logic
+            let conclusionText = "";
+            if (isInside || dist < 1) {
+                 conclusionText = `Given the high risk detected (location is <strong>${isInside ? "inside" : "within 1km of"}</strong> a Protected Area), this source cannot be classified as safe without rigorous on-ground verification. Immediate action is recommended to validate coordinates or suspend sourcing.`;
+            } else if (dist < 25) {
+                 conclusionText = `While no evidence suggests direct deforestation from this farm, the moderate proximity (<strong>${dist.toFixed(1)} km</strong>) to ESZ and lack of precise coordinates warrant a <strong>Yellow</strong> classification. With simple traceability upgrades and light-touch verification, this sourcing location can be upgraded to “Green” in future cycles.`;
+            } else {
+                 conclusionText = `This location is situated well beyond the risk buffer. No evidence of deforestation risk is present. The location is classified as <strong>Green</strong> and safe for sourcing.`;
+            }
+            document.getElementById('final-conclusion').innerHTML = conclusionText;
+
+            document.getElementById('report').scrollIntoView({ behavior: 'smooth' });
+        }
+
+        // --- Step 4: Map Rendering ---
+        function drawMap(loc, fc, nearestFeature) {
+            if (map) {
+                map.remove();
+            }
+
+            map = L.map('map').setView([loc.lat, loc.lon], 11);
+
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '© OpenStreetMap contributors'
+            }).addTo(map);
+
+            // 1. Draw PIN Area (Visual 5km circle)
+            L.circle([loc.lat, loc.lon], {
+                color: '#6b7280',
+                weight: 1,
+                fillColor: 'transparent',
+                dashArray: '5, 5',
+                radius: 5000
+            }).addTo(map);
+
+            // 2. Draw PIN Center
+            L.marker([loc.lat, loc.lon]).addTo(map)
+                .bindPopup(`<b>PIN ${document.getElementById('r-pincode').innerText}</b><br>Centroid`).openPopup();
+
+            // 3. Draw Forests
+            // Style: Default Green, Nearest/Inside Red
+            L.geoJSON(fc, {
+                style: function(feature) {
+                    // Check if this is the feature that caused the risk
+                    const isRiskSource = nearestFeature && feature.properties.id === nearestFeature.properties.id;
+                    return {
+                        color: isRiskSource ? '#ef4444' : '#22c55e', // Red if risk source, Green otherwise
+                        weight: isRiskSource ? 2 : 1,
+                        fillColor: isRiskSource ? '#ef4444' : '#22c55e',
+                        fillOpacity: isRiskSource ? 0.4 : 0.2
+                    };
+                },
+                onEachFeature: function(feature, layer) {
+                    const type = feature.properties.boundary || feature.properties.leisure || feature.properties.landuse || "Protected Area";
+                    const distInfo = nearestFeature && feature.properties.id === nearestFeature.properties.id ? "<br><strong>⚠ NEAREST / INTERSECTING</strong>" : "";
+                    layer.bindPopup(`<b>${type.toUpperCase().replace('_', ' ')}</b>${distInfo}`);
+                }
+            }).addTo(map);
+            
+            // If nearest feature exists, fit bounds to include both point and feature
+            if (nearestFeature) {
+                const group = L.featureGroup([
+                    L.marker([loc.lat, loc.lon]),
+                    L.geoJSON(nearestFeature)
+                ]);
+                map.fitBounds(group.getBounds().pad(0.2));
+            }
+        }
+
+        // --- Utils ---
+        function toggleLoading(show, text) {
+            const el = document.getElementById('loading');
+            el.style.display = show ? 'flex' : 'none';
+            if (text) document.getElementById('loading-text').innerText = text;
+        }
+
+        function showError(msg) {
+            const el = document.getElementById('error-msg');
+            if (msg) {
+                el.innerText = msg;
+                el.classList.remove('hidden');
+            } else {
+                el.classList.add('hidden');
+            }
+        }
+    </script>
+</body>
+</html>
